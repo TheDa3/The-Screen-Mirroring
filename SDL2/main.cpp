@@ -735,7 +735,7 @@ static void* audioThread(void*)
     int rc = sceAudioOutInit();
     if (rc != 0) { TLOG("sceAudioOutInit failed: " << rc); return NULL; }
 
-    int h = sceAudioOutOpen(ORBIS_USER_SERVICE_USER_ID_SYSTEM, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0,
+    int h = sceAudioOutOpen(ORBIS_USER_SERVICE_USER_ID_SYSTEM, (enum OrbisAudioOutPort)ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0,
         AUDIO_GRAIN, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
     if (h <= 0) { TLOG("sceAudioOutOpen failed: " << h); return NULL; }
     TLOG("Audio output ready");
@@ -938,7 +938,7 @@ int main(int argc, char* args[])
     }
 
     // The project links FreeType; the module must be loaded or it crashes on unresolved NIDs
-    rc = sceSysmoduleLoadModule(0x009A);
+    rc = sceSysmoduleLoadModule((enum OrbisSysModule)0x009A);
     if (rc < 0) { TLOG("Failed to load freetype module"); for (;;); }
 
     window = SDL_CreateWindow("main", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, FRAME_WIDTH, FRAME_HEIGHT, 0);
