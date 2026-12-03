@@ -1133,7 +1133,7 @@ int main(int argc, char* args[])
             if (!got) { present = false; SDL_Delay(1); break; }
 
             haveFrame = true;
-            bool native = (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw);
+            bool native = (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw && !(g_androidMode && g_aspectMode > 0));
             if (!native && tex)
             {
                 if (g_androidMode && g_aspectMode > 0)
