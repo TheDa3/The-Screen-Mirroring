@@ -390,6 +390,8 @@ static volatile bool     g_keepAspect = false;   // mirrors the "keep aspect" op
 static volatile bool     g_androidMode = false;  // true when the user picked the Android card: always keep aspect
 static volatile bool     g_geomValid = false;    // set to false on every new connection
 static volatile int      g_widthScaleStep = 0;   // Android portrait width: 1x..3x, changed from the controller
+static volatile int      g_aspectMode = 0;        // 0=Original, 1=16:9, 2=2.00:1, 3=2.20:1, 4=2.35:1, 5=2.40:1, 6=2.55:1
+static volatile bool     g_controlAspect = false; // Square toggles between width and aspect controls
 static volatile uint32_t g_framesDecoded = 0;
 
 static int recvAll(int fd, uint8_t* buf, int n)
@@ -531,7 +533,25 @@ static void decodeTile(TileJob* j)
                 uint32_t row[FRAME_WIDTH];                                    // convert the source row once ...
                 for (int x = 0; x < w; x++)
                     row[x] = ((uint32_t)s[x * 3] << rs) | ((uint32_t)s[x * 3 + 1] << gs) | ((uint32_t)s[x * 3 + 2] << bs) | am;
-                for (int x = 0; x < dw; x++) d[x] = row[g_xmap[x]];           // ... then stretch it with plain copies
+                for (int x = 0; x < dw; x++)
+                {
+                    // Bilinear horizontal resampling for non-integer scale factors.
+                    // This softens blocky nearest-neighbour edges without sharpening or color filters.
+                    int x0 = (int)((int64_t)x * (w - 1) / (dw > 1 ? dw - 1 : 1));
+                    int x1 = x0 + 1 < w ? x0 + 1 : x0;
+                    int rem = dw > 1 ? (int)((int64_t)x * (w - 1) % (dw - 1)) : 0;
+                    int den = dw > 1 ? dw - 1 : 1;
+                    uint32_t a = row[x0], b = row[x1];
+                    if (x0 == x1 || rem == 0) d[x] = a;
+                    else {
+                        int ar=(a>>rs)&255, ag=(a>>gs)&255, ab=(a>>bs)&255;
+                        int br=(b>>rs)&255, bg=(b>>gs)&255, bb=(b>>bs)&255;
+                        int rr=(ar*(den-rem)+br*rem)/den;
+                        int gg=(ag*(den-rem)+bg*rem)/den;
+                        int bl=(ab*(den-rem)+bb*rem)/den;
+                        d[x]=((uint32_t)rr<<rs)|((uint32_t)gg<<gs)|((uint32_t)bl<<bs)|am;
+                    }
+                }           // smooth horizontal scaling, no enhancement filter
             }
             prevSy = sy; prevRow = d;
         }
@@ -858,6 +878,7 @@ static bool optShowFps = false, optKeepAspect = false, optSound = true;
 static int  devMsg = -1;               // index into iMsg (1 = ios, 0 = old android message, unused now)
 static uint32_t devMsgStart = 0;
 static uint32_t g_scaleIndicatorUntil = 0;
+static bool g_scaleIndicatorAspect = false;
 static char localIp[32] = "unknown";
 static char clientIp[32] = "";
 
@@ -1054,22 +1075,35 @@ int main(int argc, char* args[])
                 break;
             }
             if (in.tri) optShowFps = !optShowFps;
-            // Square cycles portrait width expansion without interrupting the stream.
-            // The selected factor is shown briefly on screen; landscape mode is unchanged.
+            // Square switches between width and cinematic aspect controls; left/right selects the value.
+            // Aspect presets crop the top/bottom of the 16:9 canvas to simulate a cinematic frame.
             if (in.opt && g_androidMode)
             {
-                g_widthScaleStep = (g_widthScaleStep + 1) % 7;
-                g_geomValid = false;
-                g_scaleIndicatorUntil = now + 1800;
+                g_controlAspect = !g_controlAspect;
+                g_scaleIndicatorAspect = g_controlAspect;
+                g_scaleIndicatorUntil = now + 2200;
             }
             if ((in.left || in.right) && g_androidMode)
             {
-                int step = (int)g_widthScaleStep + (in.right ? 1 : -1);
-                if (step < 0) step = 6;
-                if (step > 6) step = 0;
-                g_widthScaleStep = step;
-                g_geomValid = false;
-                g_scaleIndicatorUntil = now + 1800;
+                int delta = in.right ? 1 : -1;
+                if (g_controlAspect)
+                {
+                    int mode = (int)g_aspectMode + delta;
+                    if (mode < 0) mode = 6;
+                    if (mode > 6) mode = 0;
+                    g_aspectMode = mode;
+                    g_scaleIndicatorAspect = true;
+                }
+                else
+                {
+                    int step = (int)g_widthScaleStep + delta;
+                    if (step < 0) step = 6;
+                    if (step > 6) step = 0;
+                    g_widthScaleStep = step;
+                    g_geomValid = false;
+                    g_scaleIndicatorAspect = false;
+                }
+                g_scaleIndicatorUntil = now + 2200;
             }
 
             bool got = false;
@@ -1078,7 +1112,7 @@ int main(int argc, char* args[])
             if (g_newFrame)
             {
                 pw = g_readyW; ph = g_readyH; g_newFrame = false; got = true;
-                if (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw)
+                if (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw && !(g_androidMode && g_aspectMode > 0))
                 {
                     copyToSurface(g_readyBuf, pw, ph);                  // 1:1, fastest path
                 }
@@ -1102,7 +1136,18 @@ int main(int argc, char* args[])
             bool native = (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw);
             if (!native && tex)
             {
-                if (optKeepAspect)
+                if (g_androidMode && g_aspectMode > 0)
+                {
+                    static const float aspectRatio[7] = { 0.0f, 16.0f/9.0f, 2.00f, 2.20f, 2.35f, 2.40f, 2.55f };
+                    float ratio = aspectRatio[g_aspectMode];
+                    int cropH = (int)((float)FRAME_WIDTH / ratio);
+                    if (cropH > FRAME_HEIGHT) cropH = FRAME_HEIGHT;
+                    if (cropH < 1) cropH = FRAME_HEIGHT;
+                    SDL_Rect src = { 0, (FRAME_HEIGHT - cropH) / 2, FRAME_WIDTH, cropH };
+                    SDL_Rect dst = { 0, 0, FRAME_WIDTH, FRAME_HEIGHT };
+                    SDL_RenderCopy(renderer, tex, &src, &dst);
+                }
+                else if (optKeepAspect)
                 {
                     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
                     SDL_RenderClear(renderer);
@@ -1131,8 +1176,9 @@ int main(int argc, char* args[])
             if (g_androidMode && (int32_t)(g_scaleIndicatorUntil - now) > 0)
             {
                 static const char* scaleText[7] = { "1.0", "1.25", "1.5", "1.75", "2.0", "2.5", "3.0" };
-                drawImg(iFpsBg, FRAME_WIDTH - 260, 24);
-                drawDigits(scaleText[g_widthScaleStep], FRAME_WIDTH - 250, 33, 0.62f);
+                static const char* aspectText[7] = { "ORG", "16:9", "2.00", "2.20", "2.35", "2.40", "2.55" };
+                drawImg(iFpsBg, FRAME_WIDTH - 310, 24);
+                drawDigits(g_scaleIndicatorAspect ? aspectText[g_aspectMode] : scaleText[g_widthScaleStep], FRAME_WIDTH - 300, 33, 0.62f);
             }
             break;
         }
