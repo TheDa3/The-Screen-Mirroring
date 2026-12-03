@@ -1,6 +1,6 @@
 # Package metadata.
 TITLE       := The Screen Mirroring
-VERSION     := 1.2
+VERSION     := 1.3
 TITLE_ID    := BREW00090
 CONTENT_ID  := IV0000-BREW00090_00-DA3MIRROR0000000
 
