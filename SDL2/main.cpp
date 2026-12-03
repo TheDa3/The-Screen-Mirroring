@@ -389,6 +389,7 @@ static volatile bool     g_soundOn = true;
 static volatile bool     g_keepAspect = false;   // mirrors the "keep aspect" option (read by the decoder thread)
 static volatile bool     g_androidMode = false;  // true when the user picked the Android card: always keep aspect
 static volatile bool     g_geomValid = false;    // set to false on every new connection
+static volatile int      g_widthScaleStep = 0;   // Android portrait width: 1x..3x, changed from the controller
 static volatile uint32_t g_framesDecoded = 0;
 
 static int recvAll(int fd, uint8_t* buf, int n)
@@ -430,12 +431,14 @@ static pthread_cond_t  g_poolWake = PTHREAD_COND_INITIALIZER, g_poolDone = PTHRE
 static int      g_srcW = 0, g_srcH = 0;
 static int      g_dx0 = 0, g_dy0 = 0, g_dw = FRAME_WIDTH, g_dh = FRAME_HEIGHT;
 static bool     g_geomKeep = false;
+static int      g_geomScaleStep = -1;
 static uint16_t g_xmap[FRAME_WIDTH];            // destination column -> source column
 
 static void setupGeometry(int fw, int fh)
 {
     bool keep = g_keepAspect || g_androidMode;      // phones (portrait / 20:9 landscape) must never be stretched
-    if (g_geomValid && fw == g_srcW && fh == g_srcH && keep == g_geomKeep) return;
+    int scaleStep = g_androidMode ? (int)g_widthScaleStep : 0;
+    if (g_geomValid && fw == g_srcW && fh == g_srcH && keep == g_geomKeep && scaleStep == g_geomScaleStep) return;
 
     int dw = FRAME_WIDTH, dh = FRAME_HEIGHT;
     if (keep)
@@ -445,11 +448,21 @@ static void setupGeometry(int fw, int fh)
         if (dw < 1) dw = 1;
         if (dh < 1) dh = 1;
     }
+    // Horizontal-only expansion for portrait Android mirroring. Height and framing stay fixed;
+    // if the requested width exceeds the TV canvas, clamp to the canvas and crop by scaling.
+    static const int scaleNum[7] = { 100, 125, 150, 175, 200, 250, 300 };
+    if (g_androidMode && scaleStep >= 0 && scaleStep < 7)
+    {
+        int expanded = (int)((int64_t)dw * scaleNum[scaleStep] / 100);
+        if (expanded > FRAME_WIDTH) expanded = FRAME_WIDTH;
+        if (expanded < 1) expanded = 1;
+        dw = expanded;
+    }
     g_dw = dw; g_dh = dh;
     g_dx0 = (FRAME_WIDTH - dw) / 2;
     g_dy0 = (FRAME_HEIGHT - dh) / 2;
     for (int x = 0; x < dw; x++) g_xmap[x] = (uint16_t)((int64_t)x * fw / dw);
-    g_srcW = fw; g_srcH = fh; g_geomKeep = keep; g_geomValid = true;
+    g_srcW = fw; g_srcH = fh; g_geomKeep = keep; g_geomScaleStep = scaleStep; g_geomValid = true;
 
     if (dw != FRAME_WIDTH || dh != FRAME_HEIGHT)    // black bars: clear both buffers once
     {
@@ -844,6 +857,7 @@ static int  menuSel = 0, optSel = 0;
 static bool optShowFps = false, optKeepAspect = false, optSound = true;
 static int  devMsg = -1;               // index into iMsg (1 = ios, 0 = old android message, unused now)
 static uint32_t devMsgStart = 0;
+static uint32_t g_scaleIndicatorUntil = 0;
 static char localIp[32] = "unknown";
 static char clientIp[32] = "";
 
@@ -1040,6 +1054,23 @@ int main(int argc, char* args[])
                 break;
             }
             if (in.tri) optShowFps = !optShowFps;
+            // Square cycles portrait width expansion without interrupting the stream.
+            // The selected factor is shown briefly on screen; landscape mode is unchanged.
+            if (in.opt && g_androidMode)
+            {
+                g_widthScaleStep = (g_widthScaleStep + 1) % 7;
+                g_geomValid = false;
+                g_scaleIndicatorUntil = now + 1800;
+            }
+            if ((in.left || in.right) && g_androidMode)
+            {
+                int step = (int)g_widthScaleStep + (in.right ? 1 : -1);
+                if (step < 0) step = 6;
+                if (step > 6) step = 0;
+                g_widthScaleStep = step;
+                g_geomValid = false;
+                g_scaleIndicatorUntil = now + 1800;
+            }
 
             bool got = false;
             int pw = 0, ph = 0;
@@ -1096,6 +1127,12 @@ int main(int argc, char* args[])
                 snprintf(t, sizeof(t), "%u", (unsigned)fpsValue);
                 drawImg(iFpsBg, 24, 24);
                 drawDigits(t, 24 + 84, 24 + 9, 0.62f);
+            }
+            if (g_androidMode && (int32_t)(g_scaleIndicatorUntil - now) > 0)
+            {
+                static const char* scaleText[7] = { "1.0", "1.25", "1.5", "1.75", "2.0", "2.5", "3.0" };
+                drawImg(iFpsBg, FRAME_WIDTH - 260, 24);
+                drawDigits(scaleText[g_widthScaleStep], FRAME_WIDTH - 250, 33, 0.62f);
             }
             break;
         }
