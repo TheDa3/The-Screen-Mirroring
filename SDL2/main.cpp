@@ -1143,8 +1143,10 @@ int main(int argc, char* args[])
                     int cropH = (int)((float)FRAME_WIDTH / ratio);
                     if (cropH > FRAME_HEIGHT) cropH = FRAME_HEIGHT;
                     if (cropH < 1) cropH = FRAME_HEIGHT;
+                    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
+                    SDL_RenderClear(renderer);
                     SDL_Rect src = { 0, (FRAME_HEIGHT - cropH) / 2, FRAME_WIDTH, cropH };
-                    SDL_Rect dst = { 0, 0, FRAME_WIDTH, FRAME_HEIGHT };
+                    SDL_Rect dst = { 0, (FRAME_HEIGHT - cropH) / 2, FRAME_WIDTH, cropH };
                     SDL_RenderCopy(renderer, tex, &src, &dst);
                 }
                 else if (optKeepAspect)
