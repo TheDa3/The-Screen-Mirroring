@@ -28,10 +28,19 @@ jobs:
           if (-not $pkgTool) { throw "PkgTool.Core.exe was not found in the OpenOrbis archive." }
           $toolchain = $pkgTool.Directory.Parent.Parent.FullName
           "OO_PS4_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $clang = Get-ChildItem -Path $extract -Filter "clang.exe" -Recurse -File | Select-Object -First 1
-          if (-not $clang) { throw "clang.exe was not found in the OpenOrbis archive." }
-          "$($clang.Directory.FullName)" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          Write-Host "Toolchain root: $toolchain"
+          Write-Host "OpenOrbis toolchain root: $toolchain"
+
+      - name: Install LLVM compiler tools
+        shell: pwsh
+        run: |
+          choco install llvm --yes --no-progress
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path (Join-Path $llvmBin "clang.exe"))) { throw "LLVM clang.exe was not installed." }
+          if (-not (Test-Path (Join-Path $llvmBin "clang++.exe"))) { throw "LLVM clang++.exe was not installed." }
+          if (-not (Test-Path (Join-Path $llvmBin "ld.lld.exe"))) { throw "LLVM ld.lld.exe was not installed." }
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $llvmBin "clang.exe") --version
+          & (Join-Path $llvmBin "ld.lld.exe") --version
 
       - name: Place project under OpenOrbis samples
         shell: pwsh
