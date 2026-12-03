@@ -52,6 +52,8 @@ jobs:
 
       - name: Compile and package PKG
         shell: pwsh
+        env:
+          DOTNET_ROLL_FORWARD: Major
         run: |
           Set-Location (Join-Path $env:PROJECT_ROOT "SDL2")
           cmd /c "call build.bat x64\Debug TheScreenMirroring .."
