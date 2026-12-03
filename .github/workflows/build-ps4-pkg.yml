@@ -50,6 +50,18 @@ jobs:
           Copy-Item -Path "$env:GITHUB_WORKSPACE/*" -Destination $projectRoot -Recurse -Force
           "PROJECT_ROOT=$projectRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Install legacy .NET Core runtime for OpenOrbis packaging
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "dotnet-install.ps1"
+          Invoke-WebRequest -Uri "https://dot.net/v1/dotnet-install.ps1" -OutFile $installer
+          & $installer -Runtime dotnet -Version 3.1.32 -Architecture x64 -InstallDir "$env:RUNNER_TEMP/dotnet31"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install .NET Core 3.1 runtime." }
+          "$env:RUNNER_TEMP/dotnet31" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:DOTNET_ROOT = "$env:RUNNER_TEMP/dotnet31"
+          "DOTNET_ROOT=$env:DOTNET_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & "$env:RUNNER_TEMP/dotnet31/dotnet.exe" --list-runtimes
+
       - name: Compile and package PKG
         shell: pwsh
         env:
