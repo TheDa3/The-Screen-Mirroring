@@ -55,12 +55,13 @@ jobs:
         run: |
           $installer = Join-Path $env:RUNNER_TEMP "dotnet-install.ps1"
           Invoke-WebRequest -Uri "https://dot.net/v1/dotnet-install.ps1" -OutFile $installer
-          & $installer -Runtime dotnet -Version 3.1.32 -Architecture x64 -InstallDir "$env:RUNNER_TEMP/dotnet31"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to install .NET Core 3.1 runtime." }
-          "$env:RUNNER_TEMP/dotnet31" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          $env:DOTNET_ROOT = "$env:RUNNER_TEMP/dotnet31"
-          "DOTNET_ROOT=$env:DOTNET_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          & "$env:RUNNER_TEMP/dotnet31/dotnet.exe" --list-runtimes
+          $dotnetDir = Join-Path $env:RUNNER_TEMP "dotnet-legacy"
+          & $installer -Runtime dotnet -Version 3.0.3 -Architecture x64 -InstallDir $dotnetDir
+          if (-not (Test-Path (Join-Path $dotnetDir "dotnet.exe"))) { throw "The legacy .NET runtime installer did not produce dotnet.exe." }
+          "$dotnetDir" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "DOTNET_ROOT=$dotnetDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $env:DOTNET_ROOT = $dotnetDir
+          & (Join-Path $dotnetDir "dotnet.exe") --list-runtimes
 
       - name: Compile and package PKG
         shell: pwsh
