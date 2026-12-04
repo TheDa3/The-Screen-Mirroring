@@ -1140,13 +1140,15 @@ int main(int argc, char* args[])
                 {
                     static const float aspectRatio[7] = { 0.0f, 16.0f/9.0f, 2.00f, 2.20f, 2.35f, 2.40f, 2.55f };
                     float ratio = aspectRatio[g_aspectMode];
-                    int cropH = (int)((float)FRAME_WIDTH / ratio);
-                    if (cropH > FRAME_HEIGHT) cropH = FRAME_HEIGHT;
-                    if (cropH < 1) cropH = FRAME_HEIGHT;
+                    int cropH = (int)((float)pw / ratio);
+                    if (cropH > ph) cropH = ph;
+                    if (cropH < 1) cropH = ph;
+                    int dstH = (int)((float)FRAME_WIDTH / ratio);
+                    if (dstH > FRAME_HEIGHT) dstH = FRAME_HEIGHT;
                     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
                     SDL_RenderClear(renderer);
-                    SDL_Rect src = { 0, (FRAME_HEIGHT - cropH) / 2, FRAME_WIDTH, cropH };
-                    SDL_Rect dst = { 0, (FRAME_HEIGHT - cropH) / 2, FRAME_WIDTH, cropH };
+                    SDL_Rect src = { 0, (ph - cropH) / 2, pw, cropH };
+                    SDL_Rect dst = { 0, (FRAME_HEIGHT - dstH) / 2, FRAME_WIDTH, dstH };
                     SDL_RenderCopy(renderer, tex, &src, &dst);
                 }
                 else if (optKeepAspect)
