@@ -389,6 +389,11 @@ static volatile bool     g_soundOn = true;
 static volatile bool     g_keepAspect = false;   // mirrors the "keep aspect" option (read by the decoder thread)
 static volatile bool     g_androidMode = false;  // true when the user picked the Android card: always keep aspect
 static volatile bool     g_geomValid = false;    // set to false on every new connection
+static volatile int      g_widthScaleStep = 0;   // Android portrait width: 1x..3x, changed from the controller
+static volatile int      g_aspectMode = 0;        // 0=Original, 1=16:9, 2=2.00:1, 3=2.20:1, 4=2.35:1, 5=2.40:1, 6=2.55:1
+static volatile int      g_controlMode = 0;       // 0=width, 1=aspect, 2=smoothing
+static volatile bool     g_smoothScale = true;     // Optional bilinear horizontal resampling
+static volatile int      g_cropOffsetStep = 0;      // Cinematic crop offset (-10..10)
 static volatile uint32_t g_framesDecoded = 0;
 
 static int recvAll(int fd, uint8_t* buf, int n)
@@ -430,12 +435,14 @@ static pthread_cond_t  g_poolWake = PTHREAD_COND_INITIALIZER, g_poolDone = PTHRE
 static int      g_srcW = 0, g_srcH = 0;
 static int      g_dx0 = 0, g_dy0 = 0, g_dw = FRAME_WIDTH, g_dh = FRAME_HEIGHT;
 static bool     g_geomKeep = false;
+static int      g_geomScaleStep = -1;
 static uint16_t g_xmap[FRAME_WIDTH];            // destination column -> source column
 
 static void setupGeometry(int fw, int fh)
 {
     bool keep = g_keepAspect || g_androidMode;      // phones (portrait / 20:9 landscape) must never be stretched
-    if (g_geomValid && fw == g_srcW && fh == g_srcH && keep == g_geomKeep) return;
+    int scaleStep = g_androidMode ? (int)g_widthScaleStep : 0;
+    if (g_geomValid && fw == g_srcW && fh == g_srcH && keep == g_geomKeep && scaleStep == g_geomScaleStep) return;
 
     int dw = FRAME_WIDTH, dh = FRAME_HEIGHT;
     if (keep)
@@ -445,11 +452,21 @@ static void setupGeometry(int fw, int fh)
         if (dw < 1) dw = 1;
         if (dh < 1) dh = 1;
     }
+    // Horizontal-only expansion for portrait Android mirroring. Height and framing stay fixed;
+    // if the requested width exceeds the TV canvas, clamp to the canvas and crop by scaling.
+    static const int scaleNum[7] = { 100, 125, 150, 175, 200, 250, 300 };
+    if (g_androidMode && scaleStep >= 0 && scaleStep < 7)
+    {
+        int expanded = (int)((int64_t)dw * scaleNum[scaleStep] / 100);
+        if (expanded > FRAME_WIDTH) expanded = FRAME_WIDTH;
+        if (expanded < 1) expanded = 1;
+        dw = expanded;
+    }
     g_dw = dw; g_dh = dh;
     g_dx0 = (FRAME_WIDTH - dw) / 2;
     g_dy0 = (FRAME_HEIGHT - dh) / 2;
     for (int x = 0; x < dw; x++) g_xmap[x] = (uint16_t)((int64_t)x * fw / dw);
-    g_srcW = fw; g_srcH = fh; g_geomKeep = keep; g_geomValid = true;
+    g_srcW = fw; g_srcH = fh; g_geomKeep = keep; g_geomScaleStep = scaleStep; g_geomValid = true;
 
     if (dw != FRAME_WIDTH || dh != FRAME_HEIGHT)    // black bars: clear both buffers once
     {
@@ -518,7 +535,26 @@ static void decodeTile(TileJob* j)
                 uint32_t row[FRAME_WIDTH];                                    // convert the source row once ...
                 for (int x = 0; x < w; x++)
                     row[x] = ((uint32_t)s[x * 3] << rs) | ((uint32_t)s[x * 3 + 1] << gs) | ((uint32_t)s[x * 3 + 2] << bs) | am;
-                for (int x = 0; x < dw; x++) d[x] = row[g_xmap[x]];           // ... then stretch it with plain copies
+                for (int x = 0; x < dw; x++)
+                {
+                    // Bilinear horizontal resampling for non-integer scale factors.
+                    // This softens blocky nearest-neighbour edges without sharpening or color filters.
+                    int x0 = (int)((int64_t)x * (w - 1) / (dw > 1 ? dw - 1 : 1));
+                    int x1 = x0 + 1 < w ? x0 + 1 : x0;
+                    int rem = dw > 1 ? (int)((int64_t)x * (w - 1) % (dw - 1)) : 0;
+                    int den = dw > 1 ? dw - 1 : 1;
+                    uint32_t a = row[x0], b = row[x1];
+                    if (!g_smoothScale) d[x] = row[(int)((int64_t)x * w / (dw > 0 ? dw : 1))];
+                    else if (x0 == x1 || rem == 0) d[x] = a;
+                    else {
+                        int ar=(a>>rs)&255, ag=(a>>gs)&255, ab=(a>>bs)&255;
+                        int br=(b>>rs)&255, bg=(b>>gs)&255, bb=(b>>bs)&255;
+                        int rr=(ar*(den-rem)+br*rem)/den;
+                        int gg=(ag*(den-rem)+bg*rem)/den;
+                        int bl=(ab*(den-rem)+bb*rem)/den;
+                        d[x]=((uint32_t)rr<<rs)|((uint32_t)gg<<gs)|((uint32_t)bl<<bs)|am;
+                    }
+                }           // smooth horizontal scaling, no enhancement filter
             }
             prevSy = sy; prevRow = d;
         }
@@ -722,7 +758,7 @@ static void* audioThread(void*)
     int rc = sceAudioOutInit();
     if (rc != 0) { TLOG("sceAudioOutInit failed: " << rc); return NULL; }
 
-    int h = sceAudioOutOpen(ORBIS_USER_SERVICE_USER_ID_SYSTEM, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0,
+    int h = sceAudioOutOpen(ORBIS_USER_SERVICE_USER_ID_SYSTEM, (enum OrbisAudioOutPort)ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0,
         AUDIO_GRAIN, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
     if (h <= 0) { TLOG("sceAudioOutOpen failed: " << h); return NULL; }
     TLOG("Audio output ready");
@@ -844,6 +880,8 @@ static int  menuSel = 0, optSel = 0;
 static bool optShowFps = false, optKeepAspect = false, optSound = true;
 static int  devMsg = -1;               // index into iMsg (1 = ios, 0 = old android message, unused now)
 static uint32_t devMsgStart = 0;
+static uint32_t g_scaleIndicatorUntil = 0;
+static bool g_scaleIndicatorAspect = false;
 static char localIp[32] = "unknown";
 static char clientIp[32] = "";
 
@@ -924,7 +962,7 @@ int main(int argc, char* args[])
     }
 
     // The project links FreeType; the module must be loaded or it crashes on unresolved NIDs
-    rc = sceSysmoduleLoadModule(0x009A);
+    rc = sceSysmoduleLoadModule((enum OrbisSysModule)0x009A);
     if (rc < 0) { TLOG("Failed to load freetype module"); for (;;); }
 
     window = SDL_CreateWindow("main", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, FRAME_WIDTH, FRAME_HEIGHT, 0);
@@ -1040,6 +1078,50 @@ int main(int argc, char* args[])
                 break;
             }
             if (in.tri) optShowFps = !optShowFps;
+            // Square cycles width -> aspect -> smoothing. Left/right changes the selected control.
+            if (in.opt && g_androidMode)
+            {
+                g_controlMode = (g_controlMode + 1) % 3;
+                g_scaleIndicatorAspect = (g_controlMode == 1);
+                g_scaleIndicatorUntil = now + 2200;
+            }
+            if ((in.left || in.right) && g_androidMode)
+            {
+                int delta = in.right ? 1 : -1;
+                if (g_controlMode == 1)
+                {
+                    int mode = (int)g_aspectMode + delta;
+                    if (mode < 0) mode = 6;
+                    if (mode > 6) mode = 0;
+                    g_aspectMode = mode;
+                    g_scaleIndicatorAspect = true;
+                }
+                else if (g_controlMode == 2)
+                {
+                    g_smoothScale = !g_smoothScale;
+                    g_scaleIndicatorAspect = false;
+                }
+                else
+                {
+                    int step = (int)g_widthScaleStep + delta;
+                    if (step < 0) step = 6;
+                    if (step > 6) step = 0;
+                    g_widthScaleStep = step;
+                    g_geomValid = false;
+                    g_scaleIndicatorAspect = false;
+                }
+                g_scaleIndicatorUntil = now + 2200;
+            }
+            // Up/down shifts the cinematic crop window without changing its aspect ratio.
+            if (g_androidMode && g_aspectMode > 0 && (in.up || in.down))
+            {
+                int off = (int)g_cropOffsetStep + (in.down ? 1 : -1);
+                if (off < -10) off = -10;
+                if (off > 10) off = 10;
+                g_cropOffsetStep = off;
+                g_scaleIndicatorAspect = true;
+                g_scaleIndicatorUntil = now + 2200;
+            }
 
             bool got = false;
             int pw = 0, ph = 0;
@@ -1047,7 +1129,7 @@ int main(int argc, char* args[])
             if (g_newFrame)
             {
                 pw = g_readyW; ph = g_readyH; g_newFrame = false; got = true;
-                if (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw)
+                if (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw && !(g_androidMode && g_aspectMode > 0))
                 {
                     copyToSurface(g_readyBuf, pw, ph);                  // 1:1, fastest path
                 }
@@ -1068,10 +1150,28 @@ int main(int argc, char* args[])
             if (!got) { present = false; SDL_Delay(1); break; }
 
             haveFrame = true;
-            bool native = (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw);
+            bool native = (g_fast && pw == FRAME_WIDTH && ph == FRAME_HEIGHT && windowSurface->w >= pw && !(g_androidMode && g_aspectMode > 0));
             if (!native && tex)
             {
-                if (optKeepAspect)
+                if (g_androidMode && g_aspectMode > 0)
+                {
+                    static const float aspectRatio[7] = { 0.0f, 16.0f/9.0f, 2.00f, 2.20f, 2.35f, 2.40f, 2.55f };
+                    float ratio = aspectRatio[g_aspectMode];
+                    int cropH = (int)((float)pw / ratio);
+                    if (cropH > ph) cropH = ph;
+                    if (cropH < 1) cropH = ph;
+                    int dstH = (int)((float)FRAME_WIDTH / ratio);
+                    if (dstH > FRAME_HEIGHT) dstH = FRAME_HEIGHT;
+                    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
+                    SDL_RenderClear(renderer);
+                    int srcY = (ph - cropH) / 2 + (int)((int64_t)g_cropOffsetStep * (ph - cropH) / 20);
+                    if (srcY < 0) srcY = 0;
+                    if (srcY + cropH > ph) srcY = ph - cropH;
+                    SDL_Rect src = { 0, srcY, pw, cropH };
+                    SDL_Rect dst = { 0, (FRAME_HEIGHT - dstH) / 2, FRAME_WIDTH, dstH };
+                    SDL_RenderCopy(renderer, tex, &src, &dst);
+                }
+                else if (optKeepAspect)
                 {
                     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
                     SDL_RenderClear(renderer);
@@ -1096,6 +1196,15 @@ int main(int argc, char* args[])
                 snprintf(t, sizeof(t), "%u", (unsigned)fpsValue);
                 drawImg(iFpsBg, 24, 24);
                 drawDigits(t, 24 + 84, 24 + 9, 0.62f);
+            }
+            if (g_androidMode && (int32_t)(g_scaleIndicatorUntil - now) > 0)
+            {
+                static const char* scaleText[7] = { "1.0", "1.25", "1.5", "1.75", "2.0", "2.5", "3.0" };
+                static const char* aspectText[7] = { "ORG", "16:9", "2.00", "2.20", "2.35", "2.40", "2.55" };
+                drawImg(iFpsBg, FRAME_WIDTH - 390, 24);
+                if (g_controlMode == 2) drawDigits(g_smoothScale ? "ON" : "OFF", FRAME_WIDTH - 380, 33, 0.62f);
+                else if (g_controlMode == 1) drawDigits(aspectText[g_aspectMode], FRAME_WIDTH - 380, 33, 0.62f);
+                else drawDigits(scaleText[g_widthScaleStep], FRAME_WIDTH - 380, 33, 0.62f);
             }
             break;
         }

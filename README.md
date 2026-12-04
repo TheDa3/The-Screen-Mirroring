@@ -35,6 +35,18 @@ Ready-to-use files are available in the **[Releases](../../releases)** section.
 - **Full-screen output** — Display mirrored content at up to 1920×1080.
 - **Adjustable quality** — Configure resolution, frame rate and image quality in the PC app.
 - **Aspect ratio options** — Fit the image to your screen or preserve its original aspect ratio with black bars.
+- **Experimental Android width scaling** — On the `feature/iptv-framing-controls` branch, adjust portrait mirroring width live from the PS4 controller (1.0×, 1.25×, 1.5×, 1.75×, 2.0×, 2.5× and 3.0×). This is geometric scaling only; it does not sharpen or enhance the image.
+
+### Experimental portrait-width controls
+
+These controls are a first test step for reducing the narrow appearance of portrait screen mirroring, including IPTV/V7 Player playback. While streaming from the Android option:
+
+- **D-pad / left stick left or right:** move one width step down or up.
+- **Square:** cycle through all seven width factors.
+- A small on-screen number briefly shows the selected factor.
+- **Triangle:** keeps its existing FPS-counter toggle; **Circle** keeps its existing return/exit behavior.
+
+The Windows/PC mirroring mode is unchanged. This first prototype expands the mirrored image horizontally and may stretch its proportions; the wider framing presets and more detailed crop/position controls remain follow-up work after console testing.
 - **Adaptive quality** — The PC sender adjusts JPEG quality according to network performance.
 
 ### Control Your Device Using Your PS4
