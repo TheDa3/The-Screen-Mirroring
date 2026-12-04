@@ -391,7 +391,9 @@ static volatile bool     g_androidMode = false;  // true when the user picked th
 static volatile bool     g_geomValid = false;    // set to false on every new connection
 static volatile int      g_widthScaleStep = 0;   // Android portrait width: 1x..3x, changed from the controller
 static volatile int      g_aspectMode = 0;        // 0=Original, 1=16:9, 2=2.00:1, 3=2.20:1, 4=2.35:1, 5=2.40:1, 6=2.55:1
-static volatile bool     g_controlAspect = false; // Square toggles between width and aspect controls
+static volatile int      g_controlMode = 0;       // 0=width, 1=aspect, 2=smoothing
+static volatile bool     g_smoothScale = true;     // Optional bilinear horizontal resampling
+static volatile int      g_cropOffsetStep = 0;      // Cinematic crop offset (-10..10)
 static volatile uint32_t g_framesDecoded = 0;
 
 static int recvAll(int fd, uint8_t* buf, int n)
@@ -542,7 +544,8 @@ static void decodeTile(TileJob* j)
                     int rem = dw > 1 ? (int)((int64_t)x * (w - 1) % (dw - 1)) : 0;
                     int den = dw > 1 ? dw - 1 : 1;
                     uint32_t a = row[x0], b = row[x1];
-                    if (x0 == x1 || rem == 0) d[x] = a;
+                    if (!g_smoothScale) d[x] = row[(int)((int64_t)x * w / (dw > 0 ? dw : 1))];
+                    else if (x0 == x1 || rem == 0) d[x] = a;
                     else {
                         int ar=(a>>rs)&255, ag=(a>>gs)&255, ab=(a>>bs)&255;
                         int br=(b>>rs)&255, bg=(b>>gs)&255, bb=(b>>bs)&255;
@@ -1075,24 +1078,28 @@ int main(int argc, char* args[])
                 break;
             }
             if (in.tri) optShowFps = !optShowFps;
-            // Square switches between width and cinematic aspect controls; left/right selects the value.
-            // Aspect presets crop the top/bottom of the 16:9 canvas to simulate a cinematic frame.
+            // Square cycles width -> aspect -> smoothing. Left/right changes the selected control.
             if (in.opt && g_androidMode)
             {
-                g_controlAspect = !g_controlAspect;
-                g_scaleIndicatorAspect = g_controlAspect;
+                g_controlMode = (g_controlMode + 1) % 3;
+                g_scaleIndicatorAspect = (g_controlMode == 1);
                 g_scaleIndicatorUntil = now + 2200;
             }
             if ((in.left || in.right) && g_androidMode)
             {
                 int delta = in.right ? 1 : -1;
-                if (g_controlAspect)
+                if (g_controlMode == 1)
                 {
                     int mode = (int)g_aspectMode + delta;
                     if (mode < 0) mode = 6;
                     if (mode > 6) mode = 0;
                     g_aspectMode = mode;
                     g_scaleIndicatorAspect = true;
+                }
+                else if (g_controlMode == 2)
+                {
+                    g_smoothScale = !g_smoothScale;
+                    g_scaleIndicatorAspect = false;
                 }
                 else
                 {
@@ -1103,6 +1110,16 @@ int main(int argc, char* args[])
                     g_geomValid = false;
                     g_scaleIndicatorAspect = false;
                 }
+                g_scaleIndicatorUntil = now + 2200;
+            }
+            // Up/down shifts the cinematic crop window without changing its aspect ratio.
+            if (g_androidMode && g_aspectMode > 0 && (in.up || in.down))
+            {
+                int off = (int)g_cropOffsetStep + (in.down ? 1 : -1);
+                if (off < -10) off = -10;
+                if (off > 10) off = 10;
+                g_cropOffsetStep = off;
+                g_scaleIndicatorAspect = true;
                 g_scaleIndicatorUntil = now + 2200;
             }
 
@@ -1147,7 +1164,10 @@ int main(int argc, char* args[])
                     if (dstH > FRAME_HEIGHT) dstH = FRAME_HEIGHT;
                     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
                     SDL_RenderClear(renderer);
-                    SDL_Rect src = { 0, (ph - cropH) / 2, pw, cropH };
+                    int srcY = (ph - cropH) / 2 + (int)((int64_t)g_cropOffsetStep * (ph - cropH) / 20);
+                    if (srcY < 0) srcY = 0;
+                    if (srcY + cropH > ph) srcY = ph - cropH;
+                    SDL_Rect src = { 0, srcY, pw, cropH };
                     SDL_Rect dst = { 0, (FRAME_HEIGHT - dstH) / 2, FRAME_WIDTH, dstH };
                     SDL_RenderCopy(renderer, tex, &src, &dst);
                 }
@@ -1181,8 +1201,10 @@ int main(int argc, char* args[])
             {
                 static const char* scaleText[7] = { "1.0", "1.25", "1.5", "1.75", "2.0", "2.5", "3.0" };
                 static const char* aspectText[7] = { "ORG", "16:9", "2.00", "2.20", "2.35", "2.40", "2.55" };
-                drawImg(iFpsBg, FRAME_WIDTH - 310, 24);
-                drawDigits(g_scaleIndicatorAspect ? aspectText[g_aspectMode] : scaleText[g_widthScaleStep], FRAME_WIDTH - 300, 33, 0.62f);
+                drawImg(iFpsBg, FRAME_WIDTH - 390, 24);
+                if (g_controlMode == 2) drawDigits(g_smoothScale ? "ON" : "OFF", FRAME_WIDTH - 380, 33, 0.62f);
+                else if (g_controlMode == 1) drawDigits(aspectText[g_aspectMode], FRAME_WIDTH - 380, 33, 0.62f);
+                else drawDigits(scaleText[g_widthScaleStep], FRAME_WIDTH - 380, 33, 0.62f);
             }
             break;
         }
