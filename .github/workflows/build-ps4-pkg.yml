@@ -1,0 +1,84 @@
+name: Build experimental PS4 PKG
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/iptv-framing-controls
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Download OpenOrbis toolchain
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "toolchain-llvm-18.tar.gz"
+          Invoke-WebRequest -Uri "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz" -OutFile $archive
+          $extract = Join-Path $env:RUNNER_TEMP "openorbis"
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          tar -xzf $archive -C $extract
+          $pkgTool = Get-ChildItem -Path $extract -Filter "PkgTool.Core.exe" -Recurse -File | Select-Object -First 1
+          if (-not $pkgTool) { throw "PkgTool.Core.exe was not found in the OpenOrbis archive." }
+          $toolchain = $pkgTool.Directory.Parent.Parent.FullName
+          "OO_PS4_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "OpenOrbis toolchain root: $toolchain"
+
+      - name: Install LLVM compiler tools
+        shell: pwsh
+        run: |
+          choco install llvm --yes --no-progress
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path (Join-Path $llvmBin "clang.exe"))) { throw "LLVM clang.exe was not installed." }
+          if (-not (Test-Path (Join-Path $llvmBin "clang++.exe"))) { throw "LLVM clang++.exe was not installed." }
+          if (-not (Test-Path (Join-Path $llvmBin "ld.lld.exe"))) { throw "LLVM ld.lld.exe was not installed." }
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $llvmBin "clang.exe") --version
+          & (Join-Path $llvmBin "ld.lld.exe") --version
+
+      - name: Place project under OpenOrbis samples
+        shell: pwsh
+        run: |
+          $projectRoot = Join-Path $env:OO_PS4_TOOLCHAIN "samples/The-Screen-Mirroring"
+          New-Item -ItemType Directory -Force -Path $projectRoot | Out-Null
+          Copy-Item -Path "$env:GITHUB_WORKSPACE/*" -Destination $projectRoot -Recurse -Force
+          "PROJECT_ROOT=$projectRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install legacy .NET Core runtime for OpenOrbis packaging
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "dotnet-install.ps1"
+          Invoke-WebRequest -Uri "https://dot.net/v1/dotnet-install.ps1" -OutFile $installer
+          $dotnetDir = Join-Path $env:RUNNER_TEMP "dotnet-legacy"
+          & $installer -Runtime dotnet -Version 3.0.3 -Architecture x64 -InstallDir $dotnetDir
+          if (-not (Test-Path (Join-Path $dotnetDir "dotnet.exe"))) { throw "The legacy .NET runtime installer did not produce dotnet.exe." }
+          "$dotnetDir" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "DOTNET_ROOT=$dotnetDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $env:DOTNET_ROOT = $dotnetDir
+          & (Join-Path $dotnetDir "dotnet.exe") --list-runtimes
+
+      - name: Compile and package PKG
+        shell: pwsh
+        env:
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          Set-Location (Join-Path $env:PROJECT_ROOT "SDL2")
+          cmd /c "call build.bat x64\Debug TheScreenMirroring .."
+          if ($LASTEXITCODE -ne 0) { throw "OpenOrbis build/package failed with exit code $LASTEXITCODE" }
+          $pkg = Get-ChildItem -Path $env:PROJECT_ROOT -Filter "*.pkg" -File | Select-Object -First 1
+          if (-not $pkg) { throw "Build completed without producing a PKG file." }
+          Write-Host "Built PKG: $($pkg.FullName) ($($pkg.Length) bytes)"
+
+      - name: Upload experimental PKG
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-mirroring-1.4-experimental-pkg
+          path: ${{ env.PROJECT_ROOT }}/*.pkg
+          if-no-files-found: error
+          retention-days: 14

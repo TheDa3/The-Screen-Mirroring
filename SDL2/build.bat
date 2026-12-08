@@ -2,7 +2,7 @@ SETLOCAL EnableDelayedExpansion
 
 Rem Package information
 set PKG_TITLE="The Screen Mirroring"
-set PKG_VERSION="1.2"
+set PKG_VERSION="1.4"
 set PKG_ASSETS="assets"
 set PKG_TITLE_ID="BREW00090"
 set PKG_CONTENT_ID="IV0000-BREW00090_00-DA3MIRROR0000000"
